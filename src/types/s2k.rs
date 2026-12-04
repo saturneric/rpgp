@@ -451,6 +451,7 @@ impl StringToKey {
             Self::Salted { .. } => 10,
             Self::IteratedAndSalted { .. } => 11,
             Self::Argon2 { .. } => 20,
+            Self::Private { unknown, .. } => (1 + unknown.len()).try_into()?,
             _ => bail!("not implemented for StringToKey: {:?}", self),
         };
 

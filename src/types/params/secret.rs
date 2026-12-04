@@ -138,7 +138,11 @@ fn parse_secret_fields<B: BufRead>(
                 None
             };
 
-            let s2k = StringToKey::try_from_reader(&mut i)?;
+            let s2k = match len {
+                // the length field bounds S2K types without a known size (e.g. private ones)
+                Some(len) => StringToKey::try_from_reader(i.read_take(len.into()))?,
+                None => StringToKey::try_from_reader(&mut i)?,
+            };
 
             // if we got a length field (in v6), check that it contained a consistent value
             if let Some(len) = len
@@ -176,7 +180,11 @@ fn parse_secret_fields<B: BufRead>(
                 None
             };
 
-            let s2k = StringToKey::try_from_reader(&mut i)?;
+            let s2k = match len {
+                // the length field bounds S2K types without a known size (e.g. private ones)
+                Some(len) => StringToKey::try_from_reader(i.read_take(len.into()))?,
+                None => StringToKey::try_from_reader(&mut i)?,
+            };
 
             // if we got a length field (in v6), check that it contained a consistent value
             if let Some(len) = len
@@ -209,6 +217,42 @@ fn parse_secret_fields<B: BufRead>(
         _ => {
             let params = EncryptedSecretParams::new(i.rest()?.freeze(), enc_params);
             Ok(SecretParams::Encrypted(params))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    use super::*;
+    use crate::composed::KeyType;
+
+    #[test]
+    fn v6_private_s2k_roundtrip() {
+        let (public_params, _) = KeyType::Ed25519
+            .generate(ChaCha8Rng::seed_from_u64(0))
+            .unwrap();
+
+        // v6 secret keys with a private S2K (RFC 9580, section 3.7.1): one with no IV
+        // and no key material, and one followed by an AES-128 IV and key material
+        let stub = hex::decode("fe0800066500474e5501").unwrap();
+        let with_iv =
+            hex::decode("fe1807066500474e5502000102030405060708090a0b0c0d0e0faabbcc").unwrap();
+
+        for data in [stub, with_iv] {
+            let params = SecretParams::from_slice(
+                &data,
+                KeyVersion::V6,
+                PublicKeyAlgorithm::Ed25519,
+                &public_params,
+            )
+            .unwrap();
+
+            let mut out = Vec::new();
+            params.to_writer(&mut out, KeyVersion::V6).unwrap();
+            assert_eq!(out, data);
         }
     }
 }
