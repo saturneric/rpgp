@@ -12,7 +12,7 @@ use pgp::{
     crypto::{hash::HashAlgorithm::Sha256, sym::SymmetricKeyAlgorithm},
     packet::{AeadProps, Packet, PacketParser},
     ser::Serialize,
-    types::{Password, SkeskVersion, StringToKey},
+    types::{KeyDetails, Password, SkeskVersion, StringToKey},
 };
 
 /// Test vectors from
@@ -214,4 +214,38 @@ fn gnupg_aead_msg_to_bob_multi_chunk() {
 
     let decrypted = plain.as_data_vec().unwrap();
     assert_eq!(decrypted.len(), 300);
+}
+
+/// GnuPG writes an EdDSA secret as an MPI of 256 bits even when its first octet is zero, and
+/// computes the checksum of an unprotected key over those octets.
+const UNPROTECTED_EDDSA_ZERO_OCTET: &str = "./tests/gnupg/unprotected-eddsa-zero-octet.sec.asc";
+
+#[test]
+fn gnupg_unprotected_secret_with_leading_zero_octet() {
+    let (key, _) = SignedSecretKey::from_armor_file(UNPROTECTED_EDDSA_ZERO_OCTET)
+        .expect("the checksum covers the octets as written");
+    key.verify_bindings().expect("verify");
+
+    // Written again normalized (one octet shorter), with a checksum to match, and read back.
+    let bytes = key.to_bytes().expect("serialize");
+    let again = SignedSecretKey::from_bytes(&*bytes).expect("parse again");
+    assert_eq!(key.fingerprint(), again.fingerprint());
+    assert_eq!(bytes, again.to_bytes().expect("serialize again"));
+}
+
+#[test]
+fn gnupg_unprotected_secret_with_wrong_checksum() {
+    let (key, _) = SignedSecretKey::from_armor_file(UNPROTECTED_EDDSA_ZERO_OCTET).expect("parse");
+    let mut bytes = key.to_bytes().expect("serialize");
+
+    // The first packet is the primary key; its last two octets are the checksum.
+    let mut pp = PacketParser::new(BufReader::new(&*bytes));
+    let Some(Ok(Packet::SecretKey(_))) = pp.next() else {
+        panic!("expect a secret key packet");
+    };
+    let header_len = 2;
+    let body_len = usize::from(bytes[1]);
+    bytes[header_len + body_len - 1] ^= 0x01;
+
+    assert!(SignedSecretKey::from_bytes(&*bytes).is_err());
 }

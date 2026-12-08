@@ -280,15 +280,34 @@ impl PlainSecretParams {
         alg: PublicKeyAlgorithm,
         public_params: &PublicParams,
     ) -> Result<Self> {
-        let params = Self::try_from_reader_inner(&mut i, alg, public_params)?;
-        if version == KeyVersion::V3 || version == KeyVersion::V4 {
-            let checksum = i.read_arr::<2>()?;
-            params.compare_checksum_simple(&checksum)?;
-            ensure!(
-                !i.has_remaining()?,
-                "failed to process full secret key material"
-            );
+        if version != KeyVersion::V3 && version != KeyVersion::V4 {
+            return Self::try_from_reader_inner(&mut i, alg, public_params);
         }
+
+        // The checksum covers the octets as they were written, not as this crate would write
+        // them again: an MPI with leading zero octets (GnuPG writes a 256-bit EdDSA secret whose
+        // first octet is zero that way) is normalized on parsing, which changes its length
+        // field and so the sum.
+        //
+        // https://www.rfc-editor.org/rfc/rfc9580.html#section-5.5.3-3.6.1
+        let raw = Zeroizing::new(i.rest()?.to_vec());
+        ensure!(raw.len() >= 2, "missing secret key checksum");
+        let (material, checksum) = raw.split_at(raw.len() - 2);
+
+        let mut hasher = checksum::SimpleChecksum::default();
+        Hasher::write(&mut hasher, material);
+        ensure_eq!(
+            BigEndian::read_u16(checksum),
+            hasher.finish() as u16,
+            "Invalid checksum"
+        );
+
+        let mut material = material;
+        let params = Self::try_from_reader_inner(&mut material, alg, public_params)?;
+        ensure!(
+            material.is_empty(),
+            "failed to process full secret key material"
+        );
 
         Ok(params)
     }
@@ -698,17 +717,6 @@ impl PlainSecretParams {
             sum += 2;
         }
         sum
-    }
-
-    fn compare_checksum_simple(&self, other: &[u8]) -> Result<()> {
-        let mut hasher = checksum::SimpleChecksum::default();
-        self.to_writer_raw(&mut hasher)?;
-        ensure_eq!(
-            BigEndian::read_u16(other),
-            hasher.finish() as u16,
-            "Invalid checksum"
-        );
-        Ok(())
     }
 
     fn to_writer_raw<W: io::Write>(&self, writer: &mut W) -> Result<()> {

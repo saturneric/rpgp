@@ -70,6 +70,12 @@ impl SecretKey {
             d.into(),
             vec![p.into(), q.into()],
         )?;
+        // A key whose primes have no inverse cannot be written again, so it is refused here,
+        // where it is read.
+        let [p, q, ..] = secret_key.primes() else {
+            bail!("RSA private key has fewer than two primes");
+        };
+        compute_u(p, q)?;
         Ok(Self(secret_key))
     }
 
